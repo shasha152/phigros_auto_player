@@ -59,8 +59,6 @@ class touch_controller {
     std::thread dump_current_orientatio;
     std::atomic<bool> is_stop = false;
 
-    std::vector<int> need_delete;
-
   public:
     explicit touch_controller(int real_max_slot) noexcept
         : injector(detail::touch_injector::create(real_max_slot)),
@@ -69,7 +67,7 @@ class touch_controller {
         injector->run_forward_worker();
 
         dump_current_orientatio = std::thread([this]() {
-            while (!is_stop) {
+            while (!is_stop.load(std::memory_order_relaxed)) {
                 screen_orientation = std::stoi(meta::run_cmd(
                     "dumpsys display | grep 'mCurrentOrientation' | "
                     "cut -d'=' -f2"));
@@ -80,7 +78,7 @@ class touch_controller {
     }
 
     ~touch_controller() {
-        is_stop = true;
+        is_stop.store(true, std::memory_order_relaxed);
 
         if (dump_current_orientatio.joinable())
             dump_current_orientatio.join();
@@ -108,15 +106,13 @@ class touch_controller {
         if (slot == -1)
             return;
         injector->up(slot);
-        need_delete.push_back(slot);
+
+        // 立刻还给分配器：同一帧里可能还要把这个 slot 分给刚被抢走手指的手势，
+        // 事件顺序上先 up 再 down 是合法的多点触控协议。
+        allocator.deallocate(slot);
     }
 
-    void submit() noexcept {
-        injector->submit();
-        std::ranges::for_each(need_delete,
-                              [this](int slot) { allocator.deallocate(slot); });
-        need_delete.clear();
-    }
+    void submit() noexcept { injector->submit(); }
 
     void set_screen_wh(int width, int height) noexcept {
         screen_width = width;

@@ -1,5 +1,6 @@
 #pragma once
 
+#include "ap/math.h"
 #include "ap/mem/mem.h"
 #include "ap/mem/offset.h"
 #include <cstdint>
@@ -8,13 +9,8 @@
 
 namespace ap::il2cpp {
 
-struct vector3 {
-    float x, y, z;
-};
-
-struct vector2 {
-    float x, y;
-};
+using vector3 = ap::vec3;
+using vector2 = ap::vec2;
 
 namespace detail {
 struct pcamera {
@@ -30,31 +26,34 @@ struct camera {
     inline static int width = 0;
     inline static int height = 0;
 
-    vector2 to_screen_point(vector3 world) const noexcept {
+    // 投影到屏幕坐标。返回 false 表示这个点在镜头背后 / 矩阵还没读到，
+    // 此时 old 版本会返回 (-1,-1) 这个哨兵值，正常点也可能正好落在那里。
+    bool try_to_screen_point(vector3 world, vector2 &out) const noexcept {
         const auto &m = camera->matrix;
+
         // World -> Clip
-        float clip_x = world.x * m[0] + world.y * m[4] + world.z * m[8] + m[12];
-
-        float clip_y = world.x * m[1] + world.y * m[5] + world.z * m[9] + m[13];
-
-        float clip_w =
+        const float clip_x =
+            world.x * m[0] + world.y * m[4] + world.z * m[8] + m[12];
+        const float clip_y =
+            world.x * m[1] + world.y * m[5] + world.z * m[9] + m[13];
+        const float clip_w =
             world.x * m[3] + world.y * m[7] + world.z * m[11] + m[15];
 
         if (clip_w <= 0.0001f)
-            return {-1.f, -1.f};
+            return false;
 
-        float ndc_x = clip_x / clip_w;
-        float ndc_y = clip_y / clip_w;
+        const float ndc_x = clip_x / clip_w;
+        const float ndc_y = clip_y / clip_w;
 
-        return {(ndc_x + 1.f) * 0.5f * width, (1.f - ndc_y) * 0.5f * height};
-        // float w = m[3] * world.x + m[7] * world.y + m[15];
-        // float camera_z = w + m[14] * 0.001f;
+        out = {(ndc_x + 1.f) * 0.5f * static_cast<float>(width),
+               (1.f - ndc_y) * 0.5f * static_cast<float>(height)};
+        return true;
+    }
 
-        // float ndc_x = (m[0] * world.x + m[4] * world.y + m[12]) / camera_z;
-        // float ndc_y = (m[1] * world.x + m[5] * world.y + m[13]) / camera_z;
-        // float x = (ndc_x + 1) * width / 2;
-        // float y = (ndc_y + 1) * height / 2;
-        // return vector2(x, height - y);
+    vector2 to_screen_point(vector3 world) const noexcept {
+        vector2 out{};
+        try_to_screen_point(world, out);
+        return out;
     }
 };
 

@@ -9,13 +9,19 @@
 
 namespace ap::touch::detail {
 class touch_injector {
+  public:
+    // virtual_slot() = max_forward_slot + slot + 1，slot_down 必须按
+    // "真机手指数 + 虚拟手指数" 开够，否则按下会写到数组外面。
+    static constexpr int max_virtual_slots = 16;
+
+  private:
     int uinput_fd;
     int event_fd;
     int max_forward_slot;
     int curr_real_slot = 0;
     int curr_event_cache_slot = 0;
 
-    std::array<bool, 10> slot_down{};
+    std::array<bool, max_virtual_slots> slot_down{};
 
     std::unique_ptr<std::thread> forward_event_worker;
     std::vector<input_event> event_cache;

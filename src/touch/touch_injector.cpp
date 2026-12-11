@@ -3,6 +3,7 @@
 #include "ap/meta/log.h"
 
 #include <array>
+#include <atomic>
 #include <bits/ioctl.h>
 #include <chrono>
 #include <cstring>
@@ -137,7 +138,7 @@ void touch_injector::run_forward_worker() noexcept {
         std::vector<input_event> evs;
         evs.reserve(16);
 
-        while (!is_stopping.load()) {
+        while (!is_stopping.load(std::memory_order_relaxed)) {
             auto n = read(event_fd, &ev, sizeof(ev));
             if (n < 0) {
                 LOGE("touch_injector::run_forward_worker read failed: %s",
@@ -176,7 +177,7 @@ void touch_injector::submit_data(std::span<input_event> evs) noexcept {
 }
 
 void touch_injector::stop_forward_worker() noexcept {
-    is_stopping = true;
+    is_stopping.store(true, std::memory_order_relaxed);
     if (forward_event_worker)
         forward_event_worker->join();
 }
@@ -187,6 +188,11 @@ bool touch_injector::is_running_forward() const noexcept {
 
 void touch_injector::down(int slot, int x, int y) noexcept {
     const int send_slot = virtual_slot(slot);
+    if (send_slot < 0 || send_slot >= max_virtual_slots) {
+        LOGW("touch_injector::down: 虚拟 slot 越界 %d", send_slot);
+        return;
+    }
+
     if (slot_down[send_slot])
         return;
 
@@ -202,6 +208,9 @@ void touch_injector::down(int slot, int x, int y) noexcept {
 
 void touch_injector::move(int slot, int x, int y) noexcept {
     const int send_slot = virtual_slot(slot);
+    if (send_slot < 0 || send_slot >= max_virtual_slots)
+        return;
+
     if (!slot_down[send_slot])
         return;
 
@@ -215,6 +224,9 @@ void touch_injector::move(int slot, int x, int y) noexcept {
 
 void touch_injector::up(int slot) noexcept {
     const int send_slot = virtual_slot(slot);
+    if (send_slot < 0 || send_slot >= max_virtual_slots)
+        return;
+
     if (!slot_down[send_slot])
         return;
 
@@ -235,7 +247,7 @@ void touch_injector::submit() noexcept {
         std::lock_guard lock{submit_mutex};
         submit_data(event_cache);
 
-        std::array<input_event, 2> restore{
+        std::array restore{
             input_event{{}, EV_ABS, ABS_MT_SLOT, curr_real_slot},
             input_event{{}, EV_SYN, SYN_REPORT, 0},
         };
@@ -246,17 +258,29 @@ void touch_injector::submit() noexcept {
 }
 
 void touch_injector::cleanup_finger() noexcept {
-    for (int i = 0; i < 10; i++) {
-        up(i - max_forward_slot - 1);
-        submit();
+    // 所有虚拟 slot 都要抬起来，否则退出后屏幕上会留下"按住的鬼手指"。
+    for (int send_slot = max_forward_slot + 1; send_slot < max_virtual_slots;
+         ++send_slot) {
+        if (!slot_down[send_slot])
+            continue;
+
+        event_cache.emplace_back(timeval{}, EV_ABS, ABS_MT_SLOT, send_slot);
+        event_cache.emplace_back(timeval{}, EV_ABS, ABS_MT_TRACKING_ID, -1);
+        curr_event_cache_slot = -1;
+        slot_down[send_slot] = false;
     }
+
+    submit();
 }
 
 int touch_injector::real_fd() const noexcept { return event_fd; }
 int touch_injector::virtual_fd() const noexcept { return uinput_fd; }
 
 bool touch_injector::is_virtual_down(int solt) const noexcept {
-    return slot_down[virtual_slot(solt)];
+    const int send_slot = virtual_slot(solt);
+    if (send_slot < 0 || send_slot >= max_virtual_slots)
+        return false;
+    return slot_down[send_slot];
 }
 int touch_injector::virtual_slot(int slot) const noexcept {
     return max_forward_slot + slot + 1;
